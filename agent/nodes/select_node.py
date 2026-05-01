@@ -12,34 +12,11 @@ def select_job_node(state: JobState):
         print("❌ No jobs to choose from.")
         return {"current_job_focus": None}
 
-    # Display all discovered jobs
-    print(f"\n🔎 Found {len(jobs)} job(s):\n")
-    for i, job in enumerate(jobs, 1):
-        print(f"  [{i}] {job['title']} at {job['company']}")
-        # Show a short snippet of the description
-        desc_preview = job.get("description", "")[:150].replace("\n", " ")
-        if desc_preview:
-            print(f"      {desc_preview}...")
-        url = job.get("url", "")
-        if url:
-            print(f"      🔗 {url}")
-        print()
+    # In API mode, the selection is injected into the state before resuming this node.
+    selected = state.get("current_job_focus")
+    if not selected:
+        print("⚠️  No jobs selected. Graph resumed without selection.")
+        return {"current_job_focus": []}
 
-    # Prompt user for selection
-    while True:
-        choice = input(f"Select a job to tailor your CV for (1-{len(jobs)}), or 'all' for all jobs: ").strip()
-
-        if choice.lower() == "all":
-            print(f"✅ Selected ALL {len(jobs)} jobs for tailoring.")
-            return {"current_job_focus": jobs}
-
-        try:
-            idx = int(choice)
-            if 1 <= idx <= len(jobs):
-                selected = jobs[idx - 1]
-                print(f"✅ Selected: {selected['title']} at {selected['company']}")
-                return {"current_job_focus": [selected]}
-            else:
-                print(f"⚠️  Please enter a number between 1 and {len(jobs)}.")
-        except ValueError:
-            print("⚠️  Invalid input. Enter a number or 'all'.")
+    print(f"✅ API injected selection: {len(selected)} job(s) for tailoring.")
+    return {"current_job_focus": selected}
