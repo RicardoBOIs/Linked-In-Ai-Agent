@@ -8,6 +8,7 @@ from agent.state import JobState
 # Import all the external worker nodes we built
 from agent.nodes.ingest_node import ingest_cv_node
 from agent.nodes.search_node import search_linkedin_node
+from agent.nodes.select_node import select_job_node
 from agent.nodes.tailor_node import tailor_resume_node
 from agent.nodes.review import review_node
 
@@ -44,6 +45,7 @@ class JobHuntingAgent:
         # --- ADD NODES ---
         builder.add_node("ingest_cv", ingest_cv_node)
         builder.add_node("search_linkedin", search_linkedin_node)
+        builder.add_node("select_job", select_job_node)
         
         # Inject the LLM into the tailor node
         tailor_with_llm = partial(tailor_resume_node, llm=self.llm)
@@ -55,7 +57,8 @@ class JobHuntingAgent:
         # --- ADD EDGES ---
         builder.add_edge(START, "ingest_cv")
         builder.add_edge("ingest_cv", "search_linkedin")
-        builder.add_edge("search_linkedin", "tailor_resume")
+        builder.add_edge("search_linkedin", "select_job")
+        builder.add_edge("select_job", "tailor_resume")
         builder.add_edge("tailor_resume", "review")
         
         # --- ADD CONDITIONAL LOOP ---
@@ -72,7 +75,7 @@ class JobHuntingAgent:
         memory = MemorySaver()
         return builder.compile(
             checkpointer=memory, 
-            interrupt_before=["review"]
+            interrupt_before=["select_job", "review"]
         )
 
     def run(self, inputs: dict):
@@ -81,12 +84,20 @@ class JobHuntingAgent:
         
         config = {"configurable": {"thread_id": "job_hunt_001"}}
         
-        # Run until the interrupt
+        # Run until the first interrupt (select_job)
         for step in self.graph.stream(inputs, config=config):
             pass
-                
-        # Handle the pause and human feedback
+        
+        # ── Handle select_job interrupt ──────────────────────────────────
         snapshot = self.graph.get_state(config)
+        if snapshot.next and snapshot.next[0] == "select_job":
+            # The select_job node will run and prompt the user interactively
+            # Just resume the graph to let the node execute
+            for step in self.graph.stream(None, config=config):
+                pass
+            snapshot = self.graph.get_state(config)
+                
+        # ── Handle review interrupt (HITL loop) ─────────────────────────
         while snapshot.next and snapshot.next[0] == "review":
             print("\n" + "="*50)
             print("GRAPH PAUSED: HUMAN REVIEW REQUIRED")
@@ -98,7 +109,7 @@ class JobHuntingAgent:
                 print(f"🎯 Target Company: {latest_cv['company']}")
                 print(f"💼 Target Title: {latest_cv['job_title']}")
                 print("-" * 20)
-                print(f"{latest_cv['tailored_content'][:500]}...\n")
+                print(f"{latest_cv['tailored_content']}\n")
                 
             print("-" * 50)
             user_input = input("Type 'APPROVED' if good, OR type your feedback to rewrite: ")

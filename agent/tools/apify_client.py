@@ -1,8 +1,8 @@
 """
 apify_client.py — Pure utility for calling the Apify LinkedIn Jobs Scraper API.
 
-Uses the bebity/linkedin-jobs-scraper actor with the run-sync endpoint
-(key-value store response).
+Uses the bebity/linkedin-jobs-scraper actor with the run-sync-get-dataset-items
+endpoint to get scraped results directly.
 
 This is a TOOL, not a node. It knows nothing about LangGraph state.
 Nodes call this function and handle the state update themselves.
@@ -12,10 +12,13 @@ import os
 import requests
 
 
-# bebity/linkedin-jobs-scraper — run synchronously and get key-value store record
+# bebity/linkedin-jobs-scraper — run synchronously and return dataset items
 APIFY_ACTOR_URL = (
-    "https://api.apify.com/v2/acts/bebity~linkedin-jobs-scraper/run-sync"
+    "https://api.apify.com/v2/acts/bebity~linkedin-jobs-scraper/run-sync-get-dataset-items"
 )
+
+# Timeout for the synchronous run (actor can take a while)
+REQUEST_TIMEOUT_SECONDS = 120
 
 
 def search_linkedin_jobs(
@@ -45,7 +48,7 @@ def search_linkedin_jobs(
             company, title, description, url
 
     Raises:
-        RuntimeError: If APIFY_TOKEN is not set.
+        RuntimeError: If APIFY_TOKEN is not set or the API returns unusable data.
         requests.HTTPError: If the API call fails.
     """
     token = os.getenv("APIFY_TOKEN")
@@ -71,23 +74,54 @@ def search_linkedin_jobs(
 
     url = f"{APIFY_ACTOR_URL}?token={token}"
 
-    print("Waiting for Apify to scrape LinkedIn (this takes 10-30 seconds)...")
-    response = requests.post(url, json=run_input)
-    response.raise_for_status()
-    raw_data = response.json()
+    print("Waiting for Apify to scrape LinkedIn (this takes 10-60 seconds)...")
+    try:
+        response = requests.post(url, json=run_input, timeout=REQUEST_TIMEOUT_SECONDS)
+    except requests.exceptions.Timeout:
+        raise RuntimeError(
+            f"Apify request timed out after {REQUEST_TIMEOUT_SECONDS}s. "
+            "The actor may be overloaded — try again later."
+        )
 
-    # The run-sync endpoint returns the key-value store OUTPUT record.
-    # This may be a list directly, or a dict with a nested list.
+    # Provide clear error messages for common HTTP failures
+    if response.status_code == 401:
+        raise RuntimeError(
+            "Apify returned 401 Unauthorized. Your APIFY_TOKEN is invalid or expired.\n"
+            "   → Get a new token at https://console.apify.com/account/integrations"
+        )
+    if response.status_code == 402:
+        raise RuntimeError(
+            "Apify returned 402 Payment Required. You may have run out of credits.\n"
+            "   → Check your plan at https://console.apify.com/billing"
+        )
+
+    response.raise_for_status()
+
+    # Guard against empty response bodies
+    if not response.text.strip():
+        print("⚠️  Apify returned an empty response body (actor may have found 0 results).")
+        return []
+
+    try:
+        raw_data = response.json()
+    except ValueError:
+        print(f"⚠️  Apify response was not valid JSON. First 500 chars:\n{response.text[:500]}")
+        raise RuntimeError("Apify returned non-JSON response. See output above for details.")
+
+    # run-sync-get-dataset-items returns a JSON array of dataset items directly
     if isinstance(raw_data, list):
         raw_jobs = raw_data
     elif isinstance(raw_data, dict):
-        # Common patterns: root-level list, or nested under a key
+        # Fallback: some actor versions nest results under a key
         raw_jobs = raw_data.get("data", raw_data.get("items", raw_data.get("results", [])))
         if not isinstance(raw_jobs, list):
-            # If still not a list, wrap the whole dict as the result for debugging
+            print(f"⚠️  Unexpected response structure. Keys: {list(raw_data.keys())}")
             raw_jobs = [raw_data]
     else:
         raw_jobs = []
+
+    if not raw_jobs:
+        print("⚠️  Apify actor returned 0 job listings for this search.")
 
     # Clean and truncate — keep descriptions under 2000 chars
     # to avoid blowing up the LLM context window

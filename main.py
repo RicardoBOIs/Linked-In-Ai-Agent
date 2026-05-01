@@ -89,17 +89,66 @@ def main():
 
     final_state = agent.run(initial_inputs)
 
-    # ── 8. Print final results ───────────────────────────────────────────
+    # ── 8. Save tailored CVs as ATS-friendly PDFs ────────────────────────
     print("\n" + "=" * 50)
     print("📊 FINAL RESULTS")
     print("=" * 50)
 
     tailored_cvs = final_state.get("tailored_cvs", [])
     if tailored_cvs:
+        import re
+        from datetime import datetime
+        from agent.tools.pdf_generator import generate_ats_pdf
+
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+        # Extract candidate name from the input PDF filename
+        # e.g. "Lee Yen Han CV.pdf" → "Lee Yen Han"
+        pdf_basename = os.path.splitext(pdf_files[0])[0]
+        candidate_name = re.sub(r'\b(CV|Resume|resume|cv)\b', '', pdf_basename).strip(" -_")
+        if not candidate_name:
+            candidate_name = "Candidate"
+
+        # Extract contact info from raw CV text (first few lines often have it)
+        raw_cv = final_state.get("raw_cv_text", "")
+        contact_lines = []
+        for line in raw_cv.split("\n")[:8]:
+            line = line.strip()
+            # Look for lines with email, phone, or common contact patterns
+            if any(pattern in line.lower() for pattern in ["@", "+6", "linkedin", "github", "phone", "email"]):
+                contact_lines.append(line)
+        contact_info = " | ".join(contact_lines) if contact_lines else ""
+
         for i, cv in enumerate(tailored_cvs, 1):
             print(f"\n--- CV #{i}: {cv['job_title']} at {cv['company']} ---")
-            print(cv["tailored_content"][:800])
-            print("..." if len(cv["tailored_content"]) > 800 else "")
+
+            safe_title = re.sub(r'[^\w\s-]', '', cv['job_title']).strip().replace(' ', '_')
+            safe_company = re.sub(r'[^\w\s-]', '', cv['company']).strip().replace(' ', '_')
+            base_name = f"CV_{safe_title}_at_{safe_company}_{timestamp}"
+
+            # ── Generate ATS-friendly PDF ────────────────────────────────
+            pdf_path = os.path.join(outputs_dir, f"{base_name}.pdf")
+            try:
+                generate_ats_pdf(
+                    tailored_content=cv["tailored_content"],
+                    candidate_name=candidate_name,
+                    contact_info=contact_info,
+                    output_path=pdf_path,
+                )
+                print(f"   📄 PDF saved to: {pdf_path}")
+            except Exception as e:
+                print(f"   ⚠️  PDF generation failed: {e}")
+
+            # ── Also save markdown for reference ─────────────────────────
+            md_path = os.path.join(outputs_dir, f"{base_name}.md")
+            with open(md_path, "w", encoding="utf-8") as f:
+                f.write(f"# Tailored CV — {cv['job_title']} at {cv['company']}\n\n")
+                f.write(f"**Generated:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n")
+                f.write("---\n\n")
+                f.write(cv["tailored_content"])
+                f.write("\n")
+
+            print(f"   📝 Markdown saved to: {md_path}")
     else:
         print("No tailored CVs were generated.")
 
@@ -109,3 +158,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
